@@ -1,4 +1,7 @@
 # THE-CROWN-OF-SPINES-
+
+To build the desktop engine or open a Crown STL/OBJ export, see the [engine quick start](software/README.md).
+
 <img width="1953" height="1630" alt="IMG_1004" src="https://github.com/user-attachments/assets/7a198956-394a-49d5-a950-886cac8fbda7" />
 
 "A sovereign, open-source resonant water expansion engine. The mission: To restore clean, structured water to the children."

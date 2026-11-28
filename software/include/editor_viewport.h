@@ -4,16 +4,16 @@
 #include "vector3d.h"
 #include "scene_tree.h"
 #include "node.h"
+#include "grid.h"
+#include "editor_gizmo.h"
 
 struct Camera;
-struct Grid;
-struct EditorGizmo;
 
 typedef struct {
     SceneTree* scene_tree;
     struct Camera* camera;
-    struct Grid* grid;
-    struct EditorGizmo* gizmo;
+    Grid* grid;
+    EditorGizmo* gizmo;
     int show_grid;
     int show_gizmo;
     int show_wireframe;

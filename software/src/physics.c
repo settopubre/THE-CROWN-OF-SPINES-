@@ -1,4 +1,5 @@
 #include "physics.h"
+#include <stdint.h>
 #include <bullet/btBulletDynamicsCommon.h>
 #include <bullet/btBulletCollisionCommon.h>
 #include <stdlib.h>

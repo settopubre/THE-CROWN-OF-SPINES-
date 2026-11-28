@@ -2,7 +2,7 @@ CC = gcc
 CXX = g++
 
 CFLAGS_BASE = -std=c11 -Wall -Wextra -I./include -I/usr/include/bullet -pthread -DHAS_LUA -I/usr/include/lua5.3
-CXXFLAGS_BASE = -std=c++11 -Wall -Wextra -I./include -I./third_party/imgui -I./third_party/imgui/backends -I/usr/include/bullet
+CXXFLAGS_BASE = -std=c++11 -Wall -Wextra -I./include -I/usr/include/bullet
 
 CFLAGS_ENGINE = $(CFLAGS_BASE) -O2 -march=native
 CXXFLAGS_ENGINE = $(CXXFLAGS_BASE) -O2 -march=native
@@ -82,7 +82,6 @@ ENGINE_SRC = src/engine.c \
              src/editor_gizmo.c \
              src/spatial_memory.c \
              src/rwkv_wkv.c \
-             src/rwkv_simd_avx2.c \
              src/rwkv_model.c \
              src/rwkv_ffn.c \
              src/prefab.c \
@@ -103,22 +102,16 @@ ENGINE_SRC = src/engine.c \
              src/crown_log.c \
              src/crown_display.c \
              src/crown_render_system.c \
-             src/crown_game.c \
-             src/imgui_bridge.c
+             src/crown_game.c
 
 ENGINE_CPP_SRC = src/frugally_bridge.cpp
 
-IMGUI_SRC = third_party/imgui/imgui.cpp \
-            third_party/imgui/imgui_draw.cpp \
-            third_party/imgui/imgui_tables.cpp \
-            third_party/imgui/imgui_widgets.cpp \
-            third_party/imgui/backends/imgui_impl_opengl3.cpp \
-            third_party/imgui/imgui_glue.cpp
-
 ENGINE_C_OBJS   = $(patsubst src/%.c, build/%.o, $(ENGINE_SRC))
 ENGINE_CPP_OBJS = $(patsubst src/%.cpp, build/%.o, $(ENGINE_CPP_SRC))
-IMGUI_OBJS      = $(patsubst third_party/%.cpp, build/third_party/%.o, $(IMGUI_SRC))
-ENGINE_OBJS     = $(ENGINE_C_OBJS) $(ENGINE_CPP_OBJS) $(IMGUI_OBJS)
+ENGINE_OBJS     = $(ENGINE_C_OBJS) $(ENGINE_CPP_OBJS)
+
+-include $(ENGINE_OBJS:.o=.d)
+.DEFAULT_GOAL := all
 
 ENGINE_TARGET = 3dai_engine
 
@@ -139,23 +132,15 @@ debug:
 
 build/%.o: src/%.c
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS_ENGINE) -c $< -o $@
-
-build/rwkv_simd_avx2.o: src/rwkv_simd_avx2.c
-	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS_ENGINE) -mavx2 -c $< -o $@
+	$(CC) $(CFLAGS_ENGINE) -MMD -MP -c $< -o $@
 
 build/physics.o: src/physics.c
 	@mkdir -p $(dir $@)
-	$(CXX) $(CXXFLAGS_ENGINE) -c $< -o $@
+	$(CXX) $(CXXFLAGS_ENGINE) -MMD -MP -c $< -o $@
 
 build/%.o: src/%.cpp
 	@mkdir -p $(dir $@)
-	$(CXX) $(CXXFLAGS_ENGINE) -c $< -o $@
-
-build/third_party/%.o: third_party/%.cpp
-	@mkdir -p $(dir $@)
-	$(CXX) $(CXXFLAGS_ENGINE) -c $< -o $@
+	$(CXX) $(CXXFLAGS_ENGINE) -MMD -MP -c $< -o $@
 
 $(ENGINE_TARGET): $(ENGINE_OBJS)
 	$(CXX) $(ENGINE_OBJS) -o $(ENGINE_TARGET) $(LDFLAGS_ENGINE)
@@ -166,7 +151,7 @@ $(GRAPH_TARGET): $(GRAPH_SRC) include/graph_tool.h include/vector3d.h
 	$(CC) $(CFLAGS_GRAPH) $(GRAPH_SRC) -DSTANDALONE_GRAPH_TOOL=1 -o $(GRAPH_TARGET) $(LDFLAGS_GRAPH)
 
 bubbletea:
-	cd $(BUBBLETEA_DIR) && go mod tidy && go build -o ../$(BUBBLETEA_TARGET)
+	cd $(BUBBLETEA_DIR) && go build -mod=readonly -o ../$(BUBBLETEA_TARGET)
 
 clean:
 	rm -rf build $(ENGINE_TARGET) $(GRAPH_TARGET) $(BUBBLETEA_TARGET)

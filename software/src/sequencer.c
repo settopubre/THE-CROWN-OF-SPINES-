@@ -119,8 +119,8 @@ void sequencer_update(Sequencer* seq, Camera* cam, float delta_time) {
     /* Update Camera */
     if (shot->path && shot->path->count > 0) {
         Vec3 cam_pos = spline_evaluate(shot->path, t);
-        camera_set_position(cam, cam_pos);
         camera_set_target(cam, shot->look_at_target);
+        camera_set_position(cam, cam_pos);
     }
     
     /* Trigger Events */

@@ -19,6 +19,7 @@ extern "C" {
 #endif
 
 Mesh* mesh_load_obj(const char* filename);
+Mesh* mesh_load_file(const char* filename);
 void mesh_destroy(Mesh* mesh);
 void mesh_render(Mesh* mesh);
 uint32_t mesh_get_triangle_count(const Mesh* mesh);

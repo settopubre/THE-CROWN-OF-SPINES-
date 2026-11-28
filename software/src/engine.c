@@ -14,6 +14,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 #include <unistd.h>
 #include <math.h>
@@ -85,9 +86,9 @@ GLuint shader_program = 0;
 static Display* dpy = NULL;
 static Window win = 0;
 static GLXContext ctx = NULL;
+static Atom wm_protocols, wm_delete;
 static volatile int running = 1;
 
-static Mesh* g_mesh = NULL;
 static Camera* g_camera = NULL;
 static Gizmo* g_gizmo = NULL;
 static Timer* g_timer = NULL;
@@ -196,21 +197,24 @@ static int init_window(Display** out_dpy, Window* out_win, GLXContext* out_ctx, 
     XVisualInfo* vi = glXGetVisualFromFBConfig(*out_dpy, fbc);
     if (!vi) { fprintf(stderr, "ERR: no visual\n"); XCloseDisplay(*out_dpy); return 0; }
     XSetWindowAttributes swa; swa.colormap = XCreateColormap(*out_dpy, RootWindow(*out_dpy, vi->screen), vi->visual, AllocNone);
-    swa.event_mask = ExposureMask | KeyPressMask | StructureNotifyMask | ButtonPressMask | ButtonReleaseMask | PointerMotionMask;
+    swa.event_mask = ExposureMask | KeyPressMask | StructureNotifyMask | ButtonPressMask |
+                     ButtonReleaseMask | PointerMotionMask | FocusChangeMask;
     *out_win = XCreateWindow(*out_dpy, RootWindow(*out_dpy, vi->screen), 0, 0, w, h, 0,
                              vi->depth, InputOutput, vi->visual, CWColormap | CWEventMask, &swa);
     if (!*out_win) { XFree(vi); XCloseDisplay(*out_dpy); return 0; }
     XStoreName(*out_dpy, *out_win, "3DAIENGINE"); XMapWindow(*out_dpy, *out_win);
-    Atom wm_del = XInternAtom(*out_dpy, "WM_DELETE_WINDOW", False); XSetWMProtocols(*out_dpy, *out_win, &wm_del, 1);
+    wm_protocols = XInternAtom(*out_dpy, "WM_PROTOCOLS", False);
+    wm_delete = XInternAtom(*out_dpy, "WM_DELETE_WINDOW", False);
+    XSetWMProtocols(*out_dpy, *out_win, &wm_delete, 1);
     const char* exts = glXQueryExtensionsString(*out_dpy, scr);
-    if (!strstr(exts, "GLX_ARB_create_context")) { fprintf(stderr, "ERR: no GLX_ARB_create_context\n"); XFree(vi); return 0; }
+    if (!exts || !strstr(exts, "GLX_ARB_create_context")) { fprintf(stderr, "ERR: no GLX_ARB_create_context\n"); XFree(vi); return 0; }
     glXCreateContextAttribsARBProc create_ctx = (glXCreateContextAttribsARBProc)glXGetProcAddressARB((const GLubyte*)"glXCreateContextAttribsARB");
     if (!create_ctx) { fprintf(stderr, "ERR: no glXCreateContextAttribsARB\n"); XFree(vi); return 0; }
     int ctx_attrs[] = { GLX_CONTEXT_MAJOR_VERSION_ARB, 3, GLX_CONTEXT_MINOR_VERSION_ARB, 3,
         GLX_CONTEXT_PROFILE_MASK_ARB, GLX_CONTEXT_CORE_PROFILE_BIT_ARB, None };
     *out_ctx = create_ctx(*out_dpy, fbc, NULL, True, ctx_attrs);
     if (!*out_ctx) { fprintf(stderr, "ERR: context creation failed\n"); XFree(vi); return 0; }
-    glXMakeCurrent(*out_dpy, *out_win, *out_ctx);
+    if (!glXMakeCurrent(*out_dpy, *out_win, *out_ctx)) { fprintf(stderr, "ERR: cannot activate GL context\n"); XFree(vi); return 0; }
     if (!load_gl_functions()) { XFree(vi); return 0; }
     XFree(vi); return 1;
 }
@@ -327,7 +331,6 @@ static void draw_sidebar_menu(void) {
 static void cleanup(Display* d, Window w, GLXContext c) {
     if (g_ui_overlay) { ui_overlay_destroy(g_ui_overlay); g_ui_overlay = NULL; }
     if (shader_program) { glDeleteProgram(shader_program); shader_program = 0; }
-    if (g_mesh) mesh_destroy(g_mesh);
     if (g_camera) camera_destroy(g_camera);
     if (g_gizmo) gizmo_destroy(g_gizmo);
     if (g_timer) engine_timer_destroy(g_timer);
@@ -355,12 +358,126 @@ static void cleanup(Display* d, Window w, GLXContext c) {
     if (d) XCloseDisplay(d);
 }
 
+static void camera_input(Camera* camera, InputEvent ev) {
+    if (ev.type == INPUT_MOUSE_PRESS && ev.button == MOUSE_LEFT) {
+        g_lmb_dragging = 1;
+        g_last_mouse_x = ev.x; g_last_mouse_y = ev.y;
+    } else if (ev.type == INPUT_FOCUS_LOST || (ev.type == INPUT_MOUSE_RELEASE && ev.button == MOUSE_LEFT)) {
+        g_lmb_dragging = 0;
+    } else if (ev.type == INPUT_SCROLL) {
+        camera_mouse_scroll(camera, ev.scroll_delta);
+    } else if (ev.type == INPUT_MOUSE_MOVE && g_lmb_dragging) {
+        camera_mouse_drag(camera, (float)(ev.x - g_last_mouse_x), (float)(ev.y - g_last_mouse_y));
+        g_last_mouse_x = ev.x; g_last_mouse_y = ev.y;
+    }
+}
+
+static Mat4 asset_display_transform(const Mesh* mesh, int z_up) {
+    double lo[3], hi[3], center[3], r2 = 0;
+    for (int i = 0; i < 3; ++i) lo[i] = hi[i] = mesh->positions[i];
+    for (uint32_t v = 1; v < mesh->vertex_count; ++v) {
+        for (int i = 0; i < 3; ++i) {
+            double x = mesh->positions[3 * v + i];
+            lo[i] = fmin(lo[i], x); hi[i] = fmax(hi[i], x);
+        }
+    }
+    for (int i = 0; i < 3; ++i) {
+        center[i] = (lo[i] + hi[i]) * 0.5;
+        double extent = hi[i] - center[i];
+        r2 += extent * extent;
+    }
+    double s = 1.0 / sqrt(r2);
+    Mat4 model = mat4_identity();
+    model.m[0] = s;
+    model.m[12] = -center[0] * s;
+    if (z_up) {
+        /* Shapr3D STL: map (x,y,z) to the engine's Y-up (x,z,-y). */
+        model.m[5] = model.m[10] = 0;
+        model.m[6] = -s; model.m[9] = s;
+        model.m[13] = -center[2] * s; model.m[14] = center[1] * s;
+    } else {
+        model.m[5] = model.m[10] = s;
+        model.m[13] = -center[1] * s; model.m[14] = -center[2] * s;
+    }
+    return model;
+}
+
+static int view_asset(const char* path) {
+    Mesh* mesh = mesh_load_file(path);
+    if (!mesh) {
+        fprintf(stderr, "Cannot load '%s': expected a readable, non-empty STL or OBJ mesh.\n", path);
+        return 1;
+    }
+    g_camera = camera_create_orbit(3.0f);
+    if (!g_camera || !init_window(&dpy, &win, &ctx, 800, 600)) {
+        mesh_destroy(mesh);
+        camera_destroy(g_camera);
+        return 1;
+    }
+    if (!init_shaders()) { mesh_destroy(mesh); cleanup(dpy, win, ctx); return 1; }
+    XStoreName(dpy, win, "Crown of Spines | Asset Viewer");
+    input_server_init();
+    render_server_init();
+    render_server_set_clear_color(0.1f, 0.1f, 0.15f);
+    Mat4 model = asset_display_transform(mesh, strcasecmp(strrchr(path, '.'), ".stl") == 0);
+    int width = 800, height = 600, auto_frame = 1;
+    glViewport(0, 0, width, height);
+    camera_frame(g_camera, 1.0f, (float)width / height);
+    printf("Loaded %s (%u triangles). Drag to orbit, scroll to zoom, F to fit, Esc to close.\n",
+           path, mesh_get_triangle_count(mesh));
+    fflush(stdout);
+    while (running) {
+        InputEvent ev;
+        input_server_poll_events(dpy, win, wm_protocols, wm_delete);
+        while (input_server_get_event(&ev)) {
+            if (ev.type == INPUT_CLOSE || (ev.type == INPUT_KEY && ev.key == ENGINE_KEY_ESCAPE)) running = 0;
+            else if (ev.type == INPUT_KEY && ev.key == ENGINE_KEY_F) {
+                auto_frame = 1;
+                camera_frame(g_camera, 1.0f, (float)width / height);
+            } else if (ev.type == INPUT_RESIZE && ev.width > 0 && ev.height > 0) {
+                width = ev.width; height = ev.height;
+                glViewport(0, 0, width, height);
+                if (auto_frame) camera_frame(g_camera, 1.0f, (float)width / height);
+            } else {
+                if (ev.type == INPUT_SCROLL) auto_frame = 0;
+                camera_input(g_camera, ev);
+            }
+        }
+        if (!running) break;
+        camera_update(g_camera, 0);
+        render_server_begin_frame(camera_get_view_matrix(g_camera),
+                                  camera_get_projection_matrix(g_camera, (float)width / height));
+        render_server_draw_mesh(mesh, model);
+        glXSwapBuffers(dpy, win);
+        XEvent next;
+        XPeekEvent(dpy, &next); /* Idle until the window needs attention. */
+    }
+    mesh_destroy(mesh);
+    render_server_shutdown();
+    cleanup(dpy, win, ctx);
+    return 0;
+}
+
 int main(int argc, char* argv[]) {
-    (void)argc; (void)argv; /* Explicitly silence unused parameter warnings */
+    if (argc > 2 || (argc == 2 && (!strcmp(argv[1], "--help") || !strcmp(argv[1], "-h")))) {
+        fprintf(argc > 2 ? stderr : stdout, "Usage: %s [MODEL.stl | MODEL.obj | --demo]\n", argv[0]);
+        return argc > 2 ? 2 : 0;
+    }
+    if (argc == 2 && strcmp(argv[1], "--demo") != 0) return view_asset(argv[1]);
+    if (argc == 1) {
+        const char* drop_paths[] = {"models/crown-of-spines.stl", "models/crown-of-spines.obj",
+                                  "../models/crown-of-spines.stl", "../models/crown-of-spines.obj"};
+        for (size_t i = 0; i < sizeof(drop_paths) / sizeof(*drop_paths); ++i)
+            if (access(drop_paths[i], F_OK) == 0) return view_asset(drop_paths[i]);
+    }
     signal(SIGPIPE, SIG_IGN);
     
     if (!init_window(&dpy, &win, &ctx, 800, 600)) return 1;
     if (!init_shaders()) { cleanup(dpy, win, ctx); return 1; }
+    int width = 800, height = 600;
+    glViewport(0, 0, width, height);
+    render_server_init();
+    render_server_set_clear_color(0.1f, 0.1f, 0.15f);
     
     g_camera = camera_create_orbit(15.0f);
     g_gizmo = gizmo_create();
@@ -443,10 +560,15 @@ int main(int argc, char* argv[]) {
             instance_renderer_add_instance(piston_renderer, model, vec3_create(0.8f, 0.5f, 0.2f));
         }
         
-        input_server_poll_events(dpy);
+        input_server_poll_events(dpy, win, wm_protocols, wm_delete);
         InputEvent ev;
         while (input_server_get_event(&ev)) {
-            if (ev.type == 0) {
+            if (ev.type == INPUT_CLOSE) running = 0;
+            else if (ev.type == INPUT_RESIZE && ev.width > 0 && ev.height > 0) {
+                width = ev.width; height = ev.height;
+                glViewport(0, 0, width, height);
+                if (g_ui_overlay) { g_ui_overlay->width = width; g_ui_overlay->height = height; }
+            } else if (ev.type == INPUT_KEY) {
                 if (ui_terminal_is_active()) {
                     if (ev.key == ENGINE_KEY_ESCAPE) ui_terminal_toggle();
                     else if (ev.key == XK_Return || ev.key == XK_KP_Enter) ui_terminal_input_enter();
@@ -498,41 +620,20 @@ int main(int argc, char* argv[]) {
                     printf("[TOOL] Cleared all spawned objects.\n");
                 }
                 /* ------------------------------ */
-            } else if (ev.type == 1) {
-                if (ev.button == MOUSE_LEFT && g_floor_plan_mode && g_floor_plan) {
-                    float wx = (ev.x - 400.0f) * 0.1f;
-                    float wz = (ev.y - 300.0f) * 0.1f;
+            } else if (ev.type == INPUT_MOUSE_PRESS && ev.button == MOUSE_LEFT && g_floor_plan_mode && g_floor_plan) {
+                    float wx = (ev.x - width * 0.5f) * 0.1f;
+                    float wz = (ev.y - height * 0.5f) * 0.1f;
                     Vec3 world_pos = vec3_create(wx, 0.0f, wz);
                     if (g_grid) world_pos = grid_snap(g_grid, world_pos);
                     floor_plan_add_point(g_floor_plan, world_pos);
-                } else if (ev.button == MOUSE_LEFT) {
-                    g_lmb_dragging = 1;
-                    g_last_mouse_x = ev.x;
-                    g_last_mouse_y = ev.y;
-                } else if (ev.button == 4) camera_mouse_scroll(g_camera, -1.0f);
-                else if (ev.button == 5) camera_mouse_scroll(g_camera, 1.0f);
-            } else if (ev.type == 2) {
-                if (ev.button == MOUSE_LEFT) g_lmb_dragging = 0;
-            } else if (ev.type == 3) {
-                if (g_lmb_dragging) {
-                    int dx = ev.x - g_last_mouse_x, dy = ev.y - g_last_mouse_y;
-                    camera_mouse_drag(g_camera, (float)dx, (float)dy);
-                    g_last_mouse_x = ev.x; g_last_mouse_y = ev.y;
-                }
-            }
+            } else camera_input(g_camera, ev);
         }
-
-        XEvent xev;
-        if (XCheckTypedEvent(dpy, ClientMessage, &xev)) {
-            if ((Atom)xev.xclient.data.l[0] == XInternAtom(dpy, "WM_DELETE_WINDOW", False)) running = 0;
-        }
+        if (!running) break;
         
         camera_update(g_camera, (float)dt);
         Mat4 view = camera_get_view_matrix(g_camera);
-        Mat4 proj = camera_get_projection_matrix(g_camera, 800.0f / 600.0f);
-        
-        glClearColor(0.1f, 0.1f, 0.15f, 1.0f);
-        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        Mat4 proj = camera_get_projection_matrix(g_camera, (float)width / height);
+        render_server_begin_frame(view, proj);
         
         // Render Tank, Water, Pistons
         draw_tank_boundary(tank_w, tank_h, tank_d);
@@ -544,7 +645,6 @@ int main(int argc, char* argv[]) {
         instance_renderer_clear(piston_renderer);
 
         if (g_arsenal) arsenal_render(g_arsenal, view, proj);
-        if (g_mesh) { if (g_skeleton) skinning_apply(g_mesh, g_skeleton); mesh_render(g_mesh); }
         gizmo_render(g_gizmo, view, proj);
         if (g_grid) grid_render(g_grid, view, proj);
         if (g_splat) splat_render(g_splat, view, proj, 2.0f);
@@ -570,6 +670,9 @@ int main(int argc, char* argv[]) {
         }
     }
     
+    instance_renderer_destroy(piston_renderer);
+    mesh_destroy(piston_mesh);
+    render_server_shutdown();
     cleanup(dpy, win, ctx);
     printf("\n3DAIENGINE: shutdown complete\n");
     return 0;
