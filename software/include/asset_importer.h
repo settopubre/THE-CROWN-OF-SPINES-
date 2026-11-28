@@ -25,7 +25,7 @@ typedef struct {
 extern "C" {
 #endif
 
-AssetInstance* asset_importer_load(const char* obj_path);
+AssetInstance* asset_importer_load(const char* path);
 AssetInstance* asset_importer_load_with_mtl(const char* obj_path, const char* mtl_path);
 void asset_instance_destroy(AssetInstance* inst);
 void asset_instance_set_transform(AssetInstance* inst, Vec3 pos, Quat rot, Vec3 scale);

@@ -71,11 +71,11 @@ static void _parse_mtl(const char* mtl_path, AssetInstance* inst) {
     }
 }
 
-AssetInstance* asset_importer_load(const char* obj_path) {
-    if (!obj_path) return NULL;
+AssetInstance* asset_importer_load(const char* path) {
+    if (!path) return NULL;
     AssetInstance* inst = (AssetInstance*)calloc(1, sizeof(AssetInstance));
     if (!inst) return NULL;
-    inst->mesh = mesh_load_obj(obj_path);
+    inst->mesh = mesh_load_file(path);
     if (!inst->mesh) { free(inst); return NULL; }
     inst->color[0] = inst->color[1] = inst->color[2] = 0.8f;
     inst->ambient[0] = inst->ambient[1] = inst->ambient[2] = 0.2f;

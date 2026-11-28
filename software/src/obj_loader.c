@@ -1,3 +1,4 @@
+#define _POSIX_C_SOURCE 200809L
 #include "engine_abi.h"
 #include "gl_functions.h"
 #include "mesh.h"
@@ -5,138 +6,192 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
+#include <errno.h>
+#include <ctype.h>
 #include <GL/gl.h>
 #include <math.h>
 
 #define MAX_LINE 2048
-#define INIT_BUF 4096
-
+/* A bounded triangle list shared by STL and OBJ; normals come from geometry. */
+#define MAX_VERTICES 6000000u
 typedef struct { float x, y, z; } Vec3f;
 
-static void _compute_triangle_normal(const Vec3f* v0, const Vec3f* v1, const Vec3f* v2, float* out_n) {
-    float e1x = v1->x - v0->x, e1y = v1->y - v0->y, e1z = v1->z - v0->z;
-    float e2x = v2->x - v0->x, e2y = v2->y - v0->y, e2z = v2->z - v0->z;
-    float nx = e1y*e2z - e1z*e2y;
-    float ny = e1z*e2x - e1x*e2z;
-    float nz = e1x*e2y - e1y*e2x;
-    float len = sqrtf(nx*nx + ny*ny + nz*nz);
-    if (len > 0.0001f) { nx/=len; ny/=len; nz/=len; }
-    out_n[0] = nx; out_n[1] = ny; out_n[2] = nz;
+static int finite_vertex(Vec3f v) {
+    return isfinite(v.x) && isfinite(v.y) && isfinite(v.z);
+}
+
+static int reserve_mesh(Mesh* m, size_t count) {
+    float *positions = realloc(m->positions, count * 3 * sizeof(float));
+    if (!positions) return 0;
+    m->positions = positions;
+    float *normals = realloc(m->normals, count * 3 * sizeof(float));
+    if (!normals) return 0;
+    m->normals = normals;
+    uint32_t *indices = realloc(m->indices, count * sizeof(uint32_t));
+    if (!indices) return 0;
+    m->indices = indices;
+    return 1;
+}
+
+static int append_triangle(Mesh* m, size_t* cap, const Vec3f v[3]) {
+    for (int i = 0; i < 3; ++i) if (!finite_vertex(v[i])) return 0;
+    Vec3 a = vec3_create((double)v[1].x - v[0].x, (double)v[1].y - v[0].y, (double)v[1].z - v[0].z);
+    Vec3 b = vec3_create((double)v[2].x - v[0].x, (double)v[2].y - v[0].y, (double)v[2].z - v[0].z);
+    Vec3 n = vec3_cross(a, b);
+    double len = vec3_length(n);
+    if (len == 0.0) return 1; /* Skip zero-area facets. */
+    n = vec3_mul(n, 1.0 / len);
+    if (m->vertex_count > MAX_VERTICES - 3) return 0;
+    if (m->vertex_count + 3 > *cap) {
+        *cap = *cap ? *cap * 2 : 3072;
+        if (*cap > MAX_VERTICES) *cap = MAX_VERTICES;
+        if (!reserve_mesh(m, *cap)) return 0;
+    }
+    for (int i = 0; i < 3; ++i) {
+        size_t p = (size_t)m->vertex_count * 3;
+        m->positions[p] = v[i].x; m->positions[p+1] = v[i].y; m->positions[p+2] = v[i].z;
+        m->normals[p] = (float)n.x; m->normals[p+1] = (float)n.y; m->normals[p+2] = (float)n.z;
+        m->indices[m->index_count++] = m->vertex_count++;
+    }
+    return 1;
 }
 
 Mesh* mesh_load_obj(const char* filename) {
+    if (!filename) return NULL;
     DEFER_FILE(fp) = fopen(filename, "r");
     if (!fp) return NULL;
-
-    Mesh* m = calloc(1, sizeof(Mesh));
+    Mesh* m = calloc(1, sizeof(*m));
     if (!m) return NULL;
-
-    uint32_t vcap = INIT_BUF, ncap = INIT_BUF;
-    Vec3f* raw_v = malloc(vcap * sizeof(Vec3f));
-    Vec3f* raw_n = malloc(ncap * sizeof(Vec3f));
-    uint32_t vc = 0, nc = 0;
-    int has_normals = 0;
-
-    uint32_t pbuf_cap = 16384, ibuf_cap = 65536;
-    m->positions = malloc(pbuf_cap * sizeof(float) * 3);
-    m->normals   = malloc(pbuf_cap * sizeof(float) * 3);
-    m->indices   = malloc(ibuf_cap * sizeof(uint32_t));
-
+    Vec3f* vertices = NULL;
+    size_t count = 0, vcap = 0, mcap = 0;
     char line[MAX_LINE];
-    while (fgets(line, MAX_LINE, fp)) {
-        if (line[0] == '#') continue;
-        
-        if (line[0] == 'v') {
-            float x, y, z;
-            if (line[1] == 'n') {
-                if (sscanf(line, "vn %f %f %f", &x, &y, &z) == 3) {
-                    if (nc >= ncap) { ncap *= 2; raw_n = realloc(raw_n, ncap * sizeof(Vec3f)); }
-                    raw_n[nc++] = (Vec3f){x, y, z};
-                    has_normals = 1;
-                }
-            } else if (line[1] == ' ' || line[1] == '\t') {
-                if (sscanf(line, "v %f %f %f", &x, &y, &z) == 3) {
-                    if (vc >= vcap) { vcap *= 2; raw_v = realloc(raw_v, vcap * sizeof(Vec3f)); }
-                    raw_v[vc++] = (Vec3f){x, y, z};
+    while (fgets(line, sizeof(line), fp)) {
+        if (strlen(line) == sizeof(line) - 1 && line[sizeof(line) - 2] != '\n') goto fail;
+        char* p = line;
+        while (isspace((unsigned char)*p)) ++p;
+        if (*p == 'v' && isspace((unsigned char)p[1])) {
+            Vec3f v;
+            if (sscanf(p + 1, "%f %f %f", &v.x, &v.y, &v.z) != 3 || !finite_vertex(v)) goto fail;
+            if (count == MAX_VERTICES) goto fail;
+            if (count == vcap) {
+                vcap = vcap ? vcap * 2 : 1024;
+                if (vcap > MAX_VERTICES) vcap = MAX_VERTICES;
+                Vec3f* next = realloc(vertices, vcap * sizeof(*vertices));
+                if (!next) goto fail;
+                vertices = next;
+            }
+            vertices[count++] = v;
+        } else if (*p == 'f' && isspace((unsigned char)p[1])) {
+            Vec3f triangle[3];
+            size_t corners = 0;
+            char* context;
+            for (char* token = strtok_r(p + 1, " \t\r\n", &context); token && token[0] != '#';
+                 token = strtok_r(NULL, " \t\r\n", &context)) {
+                char* end;
+                errno = 0;
+                long index = strtol(token, &end, 10);
+                if (errno || end == token || (*end && *end != '/') ||
+                    !index || index > (long)count || index < -(long)count) goto fail;
+                size_t i = (size_t)(index < 0 ? (long)count + index : index - 1);
+                triangle[corners < 2 ? corners : 2] = vertices[i];
+                if (++corners >= 3) {
+                    if (!append_triangle(m, &mcap, triangle)) goto fail;
+                    triangle[1] = triangle[2];
                 }
             }
-        } else if (line[0] == 'f') {
-            int fidx[64];
-            int fcount = 0;
-            const char* p = line + 1;
-            
-            while (*p) {
-                while (*p == ' ' || *p == '\t') p++;
-                if (*p == '\0' || *p == '\n') break;
-                
-                char buf[32] = {0};
-                int i = 0;
-                while (*p && *p != ' ' && *p != '\t' && *p != '\n') {
-                    if (*p == '/') {
-                        while (*p && *p != ' ' && *p != '\t') p++;
-                        break;
-                    }
-                    buf[i++] = *p++;
-                }
-                int idx = atoi(buf);
-                fidx[fcount++] = (idx > 0) ? idx - 1 : (int)vc + idx;
-            }
-
-            /* Centroid fallback triangulation for concave/complex polygons */
-            Vec3f centroid = {0.0f, 0.0f, 0.0f};
-            for (int i = 0; i < fcount; i++) {
-                centroid.x += raw_v[fidx[i]].x;
-                centroid.y += raw_v[fidx[i]].y;
-                centroid.z += raw_v[fidx[i]].z;
-            }
-            centroid.x /= fcount; centroid.y /= fcount; centroid.z /= fcount;
-
-            /* Emit triangles from centroid to each edge */
-            for (int i = 0; i < fcount; i++) {
-                int next = (i + 1) % fcount;
-                Vec3f v0 = centroid;
-                Vec3f v1 = raw_v[fidx[i]];
-                Vec3f v2 = raw_v[fidx[next]];
-
-                float tri_normal[3];
-                if (has_normals) {
-                    /* Interpolate or just compute geometric normal */
-                    _compute_triangle_normal(&v0, &v1, &v2, tri_normal);
-                } else {
-                    _compute_triangle_normal(&v0, &v1, &v2, tri_normal);
-                }
-
-                /* Add 3 vertices per triangle */
-                for (int j = 0; j < 3; j++) {
-                    if (m->vertex_count * 3 + 3 >= pbuf_cap) {
-                        pbuf_cap *= 2;
-                        m->positions = realloc(m->positions, pbuf_cap * sizeof(float) * 3);
-                        m->normals   = realloc(m->normals, pbuf_cap * sizeof(float) * 3);
-                    }
-                    if (m->index_count + 1 >= ibuf_cap) {
-                        ibuf_cap *= 2;
-                        m->indices = realloc(m->indices, ibuf_cap * sizeof(uint32_t));
-                    }
-                    uint32_t base = m->vertex_count * 3;
-                    if (j == 0) { m->positions[base] = v0.x; m->positions[base+1] = v0.y; m->positions[base+2] = v0.z; }
-                    else if (j == 1) { m->positions[base] = v1.x; m->positions[base+1] = v1.y; m->positions[base+2] = v1.z; }
-                    else { m->positions[base] = v2.x; m->positions[base+1] = v2.y; m->positions[base+2] = v2.z; }
-
-                    m->normals[base] = tri_normal[0];
-                    m->normals[base+1] = tri_normal[1];
-                    m->normals[base+2] = tri_normal[2];
-                    m->indices[m->index_count++] = m->vertex_count++;
-                }
-            }
+            if (corners < 3) goto fail;
         }
     }
-
-    m->positions = realloc(m->positions, m->vertex_count * 3 * sizeof(float));
-    m->normals   = realloc(m->normals, m->vertex_count * 3 * sizeof(float));
-    m->indices   = realloc(m->indices, m->index_count * sizeof(uint32_t));
-    
-    free(raw_v); free(raw_n);
+    if (ferror(fp) || !m->index_count) goto fail;
+    free(vertices);
     return m;
+fail:
+    free(vertices);
+    mesh_destroy(m);
+    return NULL;
+}
+
+static uint32_t read_u32(const unsigned char* p) {
+    return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+}
+
+static float read_float(const unsigned char* p) {
+    uint32_t bits = read_u32(p);
+    float value;
+    memcpy(&value, &bits, sizeof(value));
+    return value;
+}
+
+static int take_word(FILE* fp, const char* expected) {
+    char word[32];
+    return fscanf(fp, "%31s", word) == 1 && strcmp(word, expected) == 0;
+}
+
+static void skip_line(FILE* fp) {
+    int c;
+    while ((c = fgetc(fp)) != '\n' && c != EOF) {}
+}
+
+static int load_ascii_stl(FILE* fp, Mesh* m, size_t* cap) {
+    if (!take_word(fp, "solid")) return 0;
+    skip_line(fp);
+    char word[32];
+    Vec3f v[3];
+    while (fscanf(fp, "%31s", word) == 1) {
+        if (strcmp(word, "endsolid") == 0) return 1;
+        if (strcmp(word, "facet") != 0 || !take_word(fp, "normal") ||
+            fscanf(fp, "%*f %*f %*f %31s", word) != 1 || strcmp(word, "outer") != 0 ||
+            !take_word(fp, "loop")) return 0;
+        for (int i = 0; i < 3; ++i) {
+            if (!take_word(fp, "vertex") || fscanf(fp, "%f %f %f", &v[i].x, &v[i].y, &v[i].z) != 3)
+                return 0;
+        }
+        if (!take_word(fp, "endloop") || !take_word(fp, "endfacet") || !append_triangle(m, cap, v))
+            return 0;
+    }
+    return 0;
+}
+
+static Mesh* mesh_load_stl(const char* filename) {
+    DEFER_FILE(fp) = fopen(filename, "rb");
+    if (!fp) return NULL;
+    Mesh* m = calloc(1, sizeof(*m));
+    if (!m) return NULL;
+    size_t cap = 0;
+    unsigned char header[84];
+    if (fseek(fp, 0, SEEK_END) != 0) goto fail;
+    long size = ftell(fp);
+    if (size < 0 || fseek(fp, 0, SEEK_SET) != 0) goto fail;
+    uint32_t faces = fread(header, 1, sizeof(header), fp) == sizeof(header) ? read_u32(header + 80) : 0;
+    /* Binary STL can also start with "solid", so check the record count first. */
+    if (faces && (uint64_t)size == 84 + (uint64_t)faces * 50) {
+        if (faces > MAX_VERTICES / 3) goto fail;
+        cap = (size_t)faces * 3;
+        if (!reserve_mesh(m, cap)) goto fail;
+        for (uint32_t i = 0; i < faces; ++i) {
+            unsigned char record[50];
+            if (fread(record, 1, sizeof(record), fp) != sizeof(record)) goto fail;
+            Vec3f v[3];
+            for (int j = 0; j < 3; ++j) {
+                const unsigned char* p = record + 12 + j * 12;
+                v[j] = (Vec3f){read_float(p), read_float(p + 4), read_float(p + 8)};
+            }
+            if (!append_triangle(m, &cap, v)) goto fail;
+        }
+    } else if (fseek(fp, 0, SEEK_SET) != 0 || !load_ascii_stl(fp, m, &cap)) goto fail;
+    if (m->index_count) return m;
+fail:
+    mesh_destroy(m);
+    return NULL;
+}
+
+Mesh* mesh_load_file(const char* filename) {
+    const char* ext = filename ? strrchr(filename, '.') : NULL;
+    if (!ext) return NULL;
+    if (strcasecmp(ext, ".obj") == 0) return mesh_load_obj(filename);
+    if (strcasecmp(ext, ".stl") == 0) return mesh_load_stl(filename);
+    return NULL;
 }
 
 void mesh_destroy(Mesh* mesh) {

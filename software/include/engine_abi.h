@@ -23,11 +23,13 @@ extern "C" {
 /* Camera */
 Camera* camera_create_orbit(float distance);
 void camera_destroy(Camera* cam);
+void camera_switch_mode(Camera* cam, int target_mode, float transition_time);
 void camera_update(Camera* cam, float delta_time);
 void camera_mouse_drag(Camera* cam, float dx, float dy);
 void camera_mouse_scroll(Camera* cam, float delta);
 Mat4 camera_get_view_matrix(const Camera* cam);
 Mat4 camera_get_projection_matrix(const Camera* cam, float aspect);
+void camera_frame(Camera* cam, float radius, float aspect);
 void camera_set_target(Camera* cam, Vec3 target);
 void camera_set_distance(Camera* cam, float distance);
 void camera_set_position(Camera* cam, Vec3 pos);

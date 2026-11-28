@@ -37,46 +37,57 @@ void input_server_shutdown(void) {
     g_is = NULL;
 }
 
-void input_server_poll_events(Display* dpy) {
+void input_server_poll_events(Display* dpy, Window window, Atom wm_protocols, Atom wm_delete) {
     InputServer* is = input_server_get();
     while (XPending(dpy)) {
         XEvent ev;
         XNextEvent(dpy, &ev);
-        if (is->count >= INPUT_QUEUE_CAPACITY) {
-            is->tail = (is->tail + 1) % INPUT_QUEUE_CAPACITY;
-            is->count--;
-        }
-        InputEvent* evt = &is->queue[is->head];
-        memset(evt, 0, sizeof(InputEvent));
+        if (ev.xany.window != window) continue;
+        InputEvent event = {0};
+        InputEvent* evt = &event;
         
         if (ev.type == KeyPress) {
             KeySym ks = XLookupKeysym(&ev.xkey, 0);
-            evt->type = 0;
+            evt->type = INPUT_KEY;
             evt->key = ks;
             is->key_states[ks & 0xFF] = 1;
         } else if (ev.type == ButtonPress) {
             if (ev.xbutton.button == 4 || ev.xbutton.button == 5) {
-                evt->type = 4;
+                evt->type = INPUT_SCROLL;
                 evt->scroll_delta = (ev.xbutton.button == 4) ? 1.0f : -1.0f;
             } else {
-                evt->type = 1;
+                evt->type = INPUT_MOUSE_PRESS;
                 evt->button = ev.xbutton.button;
-                is->mouse_buttons[ev.xbutton.button] = 1;
+                if (ev.xbutton.button < 8) is->mouse_buttons[ev.xbutton.button] = 1;
             }
             evt->x = ev.xbutton.x; evt->y = ev.xbutton.y;
         } else if (ev.type == ButtonRelease) {
-            evt->type = 2;
+            evt->type = INPUT_MOUSE_RELEASE;
             evt->button = ev.xbutton.button;
-            is->mouse_buttons[ev.xbutton.button] = 0;
+            if (ev.xbutton.button < 8) is->mouse_buttons[ev.xbutton.button] = 0;
             evt->x = ev.xbutton.x; evt->y = ev.xbutton.y;
         } else if (ev.type == MotionNotify) {
-            evt->type = 3;
+            evt->type = INPUT_MOUSE_MOVE;
             evt->x = ev.xmotion.x; evt->y = ev.xmotion.y;
             is->mouse_x = evt->x; is->mouse_y = evt->y;
+        } else if (ev.type == ConfigureNotify) {
+            evt->type = INPUT_RESIZE;
+            evt->width = ev.xconfigure.width; evt->height = ev.xconfigure.height;
+        } else if (ev.type == ClientMessage && ev.xclient.message_type == wm_protocols &&
+                   ev.xclient.format == 32 && (Atom)ev.xclient.data.l[0] == wm_delete) {
+            evt->type = INPUT_CLOSE;
+        } else if (ev.type == FocusOut) {
+            evt->type = INPUT_FOCUS_LOST;
+            memset(is->mouse_buttons, 0, sizeof(is->mouse_buttons));
+            memset(is->key_states, 0, sizeof(is->key_states));
         } else {
             continue;
         }
-        
+        if (is->count >= INPUT_QUEUE_CAPACITY) {
+            is->tail = (is->tail + 1) % INPUT_QUEUE_CAPACITY;
+            is->count--;
+        }
+        is->queue[is->head] = event;
         is->head = (is->head + 1) % INPUT_QUEUE_CAPACITY;
         is->count++;
     }
