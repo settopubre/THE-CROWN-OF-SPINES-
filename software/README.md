@@ -64,6 +64,16 @@ The mesh, valve behavior, and pressure solver belong in the adapter. The control
 
 In the state machine, pass `feedback = function(p, dt) return engine.engine_crown_feedback(p, dt) end` in the config (and call `engine.engine_crown_feedback_reset(ref, scale, gain_max)` first, with the healthy crest profile). While Mars compresses, Luna's crest pressures go to the loop each tick and Mars advances the piston wave by the gain of the ridge it is on, so a drop at ridge 4 makes the wave cross ridge 4 faster. Gains outside 1 to `gain_max`, a wrong table length, or a non-finite value fault the controller. The snapshot reports `ridge_gain`. Without `feedback` every gain is 1.
 
+### Live viewer
+
+`./3dai_engine --live` (or `--live models/crown-pair.obj`) runs the controller in the viewer. Every fixed tick (60 Hz) it
+updates the plant, Luna reads the 6 crest pressures, `crown_feedback.cpp` computes the gains, Mars advances the wave by the gain of
+the current ridge, and the 8 pistons at each end slide up to 1 scene unit along the stator axis. Keys 1-6 toggle a 60 Pa loss at that
+ridge (4 is the Ridge 4 case); the window title shows the phase, crest pressures and gains, and each phase change prints to the terminal.
+Regenerate the OBJ with `tools/nom_to_obj.py` first: the live mode needs its `stator` and `piston_<m|p>_<station>_<tube>` object names.
+Run `make live-test` for the headless check. The plant is a stand-in (chamber pressure follows the gap; each ridge section adds head
+0.5 rho v^2 (g^2 - 1)), so the piston motion shows the controller, not a measured fluid response.
+
 ## Other build targets
 
 With no model argument and no named drop-in file, the engine starts the original demo. Use `./3dai_engine --demo` from `software/` to open it explicitly.

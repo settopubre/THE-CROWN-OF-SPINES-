@@ -186,6 +186,58 @@ fail:
     return NULL;
 }
 
+/* One Mesh per "o" group, for models whose parts move independently (the Crown pistons).
+ * Returns the group count (0 on failure); out[] and names[] hold up to max groups. */
+int mesh_load_obj_groups(const char* filename, Mesh** out, char names[][32], int max) {
+    DEFER_FILE(fp) = filename ? fopen(filename, "r") : NULL;
+    if (!fp || max < 1) return 0;
+    Vec3f* verts = NULL;
+    size_t count = 0, vcap = 0, caps[256] = {0};
+    int groups = 0, cur = -1;
+    char line[MAX_LINE];
+    if (max > 256) max = 256;
+    while (fgets(line, sizeof(line), fp)) {
+        char* p = line;
+        while (isspace((unsigned char)*p)) ++p;
+        if (p[0] == 'o' && isspace((unsigned char)p[1])) {
+            if (groups == max) goto fail;
+            out[groups] = calloc(1, sizeof(Mesh));
+            if (!out[groups]) goto fail;
+            if (sscanf(p + 1, "%31s", names[groups]) != 1) goto fail;
+            cur = groups++;
+        } else if (p[0] == 'v' && isspace((unsigned char)p[1])) {
+            Vec3f v;
+            if (sscanf(p + 1, "%f %f %f", &v.x, &v.y, &v.z) != 3 || !finite_vertex(v)) goto fail;
+            if (count == vcap) {
+                vcap = vcap ? vcap * 2 : 1024;
+                Vec3f* next = realloc(verts, vcap * sizeof(*verts));
+                if (!next) goto fail;
+                verts = next;
+            }
+            verts[count++] = v;
+        } else if (p[0] == 'f' && isspace((unsigned char)p[1]) && cur >= 0) {
+            Vec3f tri[3];
+            size_t corners = 0;
+            char* ctx;
+            for (char* t = strtok_r(p + 1, " \t\r\n", &ctx); t; t = strtok_r(NULL, " \t\r\n", &ctx)) {
+                long idx = strtol(t, NULL, 10);
+                if (idx < 1 || (size_t)idx > count) goto fail;
+                tri[corners < 2 ? corners : 2] = verts[idx - 1];
+                if (++corners >= 3) {
+                    if (!append_triangle(out[cur], &caps[cur], tri)) goto fail;
+                    tri[1] = tri[2];
+                }
+            }
+        }
+    }
+    free(verts);
+    return groups;
+fail:
+    free(verts);
+    for (int i = 0; i < groups; ++i) mesh_destroy(out[i]);
+    return 0;
+}
+
 Mesh* mesh_load_file(const char* filename) {
     const char* ext = filename ? strrchr(filename, '.') : NULL;
     if (!ext) return NULL;

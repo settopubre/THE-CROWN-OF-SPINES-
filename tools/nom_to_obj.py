@@ -84,6 +84,15 @@ def main():
         stations[k] = {"tubes": len(lst), "axial_mean": float(np.mean([x for _, x, _ in lst])),
                        "angles_deg": sorted(round(float(g), 1) for g in grp)}
 
+    # object names the live viewer reads: stator, piston_<m|p>_<station>_<tube>
+    rename = {stator[0]: "stator"}
+    for k, lst in ends.items():
+        angs = stations[k]["angles_deg"]; count = {}
+        for name, _, a in sorted(lst, key=lambda t: t[2]):
+            st = min(range(len(angs)), key=lambda i: min((a - angs[i]) % 360, (angs[i] - a) % 360))
+            count[st] = count.get(st, 0) + 1
+            rename[name] = "piston_%s_%d_%d" % ("m" if k == "-x" else "p", st, count[st] - 1)
+
     geo = {"units": "nomad scene units (physical scale unknown)",
            "stator": {"length": float(t.max() - t.min()), "ridges": int(len(pk)),
                       "ridge_axial_positions": [round(float(mid[i]), 3) for i in pk],
@@ -95,7 +104,7 @@ def main():
     with open(sys.argv[2], "w") as fo:
         base = 1
         for name, P, f in [stator] + others:
-            fo.write("o %s\n" % name.replace(" ", "_"))
+            fo.write("o %s\n" % rename.get(name, name.replace(" ", "_")))
             for p in loc(P):
                 fo.write("v %.5f %.5f %.5f\n" % tuple(p))
             for q in f:
