@@ -1,5 +1,6 @@
 CC = gcc
 CXX = g++
+LUA ?= lua5.3
 
 CFLAGS_BASE = -std=c11 -Wall -Wextra -I./include -I/usr/include/bullet -pthread -DHAS_LUA -I/usr/include/lua5.3
 CXXFLAGS_BASE = -std=c++11 -Wall -Wextra -I./include -I/usr/include/bullet
@@ -120,7 +121,7 @@ GRAPH_TARGET = 3dai_graph
 BUBBLETEA_DIR = bubbletea
 BUBBLETEA_TARGET = 3dai_tui
 
-.PHONY: all engine debug graph bubbletea clean
+.PHONY: all engine debug graph bubbletea sigil-test clean
 
 all: engine graph bubbletea
 
@@ -152,6 +153,9 @@ $(GRAPH_TARGET): $(GRAPH_SRC) include/graph_tool.h include/vector3d.h
 
 bubbletea:
 	cd $(BUBBLETEA_DIR) && go build -mod=readonly -o ../$(BUBBLETEA_TARGET)
+
+sigil-test:
+	$(LUA) tests/crown_sigils_test.lua
 
 clean:
 	rm -rf build $(ENGINE_TARGET) $(GRAPH_TARGET) $(BUBBLETEA_TARGET)
