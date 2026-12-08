@@ -6,6 +6,7 @@
 #include "editor.h"
 #include "asset_db.h"
 #include "crown_flow.h"
+#include "crown_feedback.h"
 #include <stdio.h>
 
 extern Editor* g_editor;
@@ -100,6 +101,38 @@ static int l_engine_crown_flow(lua_State* L) {
     return 3;
 }
 
+static CrownFeedback g_feedback;
+static int read_ridges(lua_State* L, int idx, double out[CROWN_FB_RIDGES]) {
+    if (!lua_istable(L, idx)) return 0;
+    for (int i = 0; i < CROWN_FB_RIDGES; ++i) {
+        lua_rawgeti(L, idx, i + 1);
+        if (!lua_isnumber(L, -1)) { lua_pop(L, 1); return 0; }
+        out[i] = lua_tonumber(L, -1);
+        lua_pop(L, 1);
+    }
+    return 1;
+}
+
+/* engine_crown_feedback_reset(ref{6}, scale, gain_max): set the 6 target crest pressures */
+static int l_engine_crown_feedback_reset(lua_State* L) {
+    double ref[CROWN_FB_RIDGES];
+    if (!read_ridges(L, 1, ref)) return luaL_error(L, "ref must be a table of 6 numbers");
+    crown_feedback_init(&g_feedback, ref, luaL_checknumber(L, 2), luaL_checknumber(L, 3));
+    return 0;
+}
+
+/* engine_crown_feedback(p{6}, dt) -> gains{6}, or nil on bad input */
+static int l_engine_crown_feedback(lua_State* L) {
+    double p[CROWN_FB_RIDGES], gain[CROWN_FB_RIDGES];
+    if (!read_ridges(L, 1, p) || crown_feedback_step(&g_feedback, p, luaL_checknumber(L, 2), gain) != 0) {
+        lua_pushnil(L);
+        return 1;
+    }
+    lua_createtable(L, CROWN_FB_RIDGES, 0);
+    for (int i = 0; i < CROWN_FB_RIDGES; ++i) { lua_pushnumber(L, gain[i]); lua_rawseti(L, -2, i + 1); }
+    return 1;
+}
+
 static const struct luaL_Reg engine_functions[] = {
     {"engine_log", l_engine_log},
     {"engine_load_asset", l_engine_load_asset},
@@ -108,6 +141,8 @@ static const struct luaL_Reg engine_functions[] = {
     {"engine_set_camera", l_engine_set_camera},
     {"engine_get_thermal", l_engine_get_thermal},
     {"engine_crown_flow", l_engine_crown_flow},
+    {"engine_crown_feedback_reset", l_engine_crown_feedback_reset},
+    {"engine_crown_feedback", l_engine_crown_feedback},
     {NULL, NULL}
 };
 

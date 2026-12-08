@@ -193,7 +193,51 @@ do
     assert(c:snapshot().mars == "HOLD")
 end
 
+-- Luna -> Mars: a pressure drop at ridge 4 speeds the wave up while it is on ridge 4.
+local function compress_run(feedback, drop)
+    local cfg = {}
+    for k, v in pairs(config) do cfg[k] = v end
+    cfg.phase_ticks, cfg.ridge_ticks, cfg.feedback = 100, 4, feedback
+    local c = sigils.new(cfg)
+    local _, s = fixture()
+    s.ridge_pressure = {2, 2, 2, 2 - (drop or 0), 2, 2}
+    local out = c:step("start", s)
+    ack(s, out); out = c:step("tick", s)
+    s.gap = cfg.gap_open
+    out = c:step("tick", s); ack(s, out); out = c:step("tick", s)
+    assert(out.mars == "COMPRESS" or out.saturn == "FAULT")
+    local ticks = {0, 0, 0, 0, 0, 0}
+    for n = 1, 6 * cfg.ridge_ticks * 4 do                       -- one full pass over ridges 1..6
+        if out.saturn ~= "ACTIVE" or (n > 1 and out.ridge == 1 and ticks[6] > 0) then break end
+        ticks[out.ridge] = ticks[out.ridge] + 1
+        out = c:step("tick", s)
+    end
+    return out, ticks
+end
+
+do
+    local calls = 0
+    local function law(p, dt) -- stand-in for the C++ loop: gain rises with the deficit below 2
+        calls = calls + 1
+        local g = {}
+        for i = 1, 6 do g[i] = 1 + math.max(0, 2 - p[i]) * 2.5 end
+        return g
+    end
+    local out, base = compress_run(nil, 0.4)
+    assert(base[4] == base[1] and out.ridge_gain[4] == 1)             -- no feedback, no speed-up
+    out, base = compress_run(law, 0)
+    assert(base[4] == base[1])                                         -- no drop, no speed-up
+    out, base = compress_run(law, 0.4)
+    near(out.ridge_gain[4], 2); near(out.ridge_gain[1], 1)
+    assert(base[4] < base[1] and base[1] == base[2])                   -- ridge 4 passes faster, others unchanged
+    assert(calls > 0)
+    out = compress_run(function() return {1, 1, 1, 9, 1, 1} end, 0)   -- gain above gain_max is rejected
+    safe(out, "FAULT", "INVALID_FEEDBACK")
+    out = compress_run(function() return nil end, 0)
+    safe(out, "FAULT", "INVALID_FEEDBACK")
+end
+
 assert(sigils.grids.saturn == 3 and sigils.grids.jupiter == 4 and sigils.grids.mars == 5
        and sigils.grids.sol == 6 and sigils.grids.venus == 7 and sigils.grids.mercury == 8
        and sigils.grids.luna == 9)
-print("PASS: cycle, 8-piston ridge wave, 6-crest readout, pair synchronization, limits, timeouts, stop and reset")
+print("PASS: cycle, 8-piston ridge wave, 6-crest readout, Luna-to-Mars ridge feedback, pair synchronization, limits, timeouts, stop and reset")

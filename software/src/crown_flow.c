@@ -4,9 +4,11 @@
 void crown_flow_default(CrownFlow* f, double scale_m) {
     f->r_crest = 3.564 * scale_m;
     f->r_trough = 2.229 * scale_m;
-    f->r_out = 1.35 * f->r_crest;
+    f->r_out = 4.5 * scale_m;
     f->pitch = 2.212 * scale_m;
     f->piston_r = 0.5 * scale_m;
+    f->bypass_r = 0.25 * scale_m;
+    f->bypass_cd = 0.6;
     f->rho = 998.0;
     f->mu = 1.0e-3;
 }
@@ -17,6 +19,12 @@ double crown_flow_piston_q(const CrownFlow* f, const double speed[CROWN_PISTONS]
     return 3.14159265358979 * f->piston_r * f->piston_r * sum;
 }
 
+double crown_flow_bypass_q(const CrownFlow* f, double p_in) {
+    if (p_in <= 0.0) return 0.0;
+    return CROWN_PISTONS * f->bypass_cd * 3.14159265358979 * f->bypass_r * f->bypass_r *
+           sqrt(2.0 * p_in / f->rho);
+}
+
 static double darcy(double re) {
     if (re < 1.0) return 64.0;
     return re < 2300.0 ? 64.0 / re : 0.316 * pow(re, -0.25); /* laminar / Blasius */
@@ -25,6 +33,8 @@ static double darcy(double re) {
 double crown_flow_ridges(const CrownFlow* f, double q, double p_in,
                          double peak_p[CROWN_RIDGES], double dp[CROWN_RIDGES]) {
     const double pi = 3.14159265358979;
+    double leak = crown_flow_bypass_q(f, p_in);
+    q = q > 0.0 ? (q > leak ? q - leak : 0.0) : q;
     double a_t = pi * (f->r_out * f->r_out - f->r_trough * f->r_trough); /* valley area */
     double a_c = pi * (f->r_out * f->r_out - f->r_crest * f->r_crest);   /* crest area */
     double dh_t = 2.0 * (f->r_out - f->r_trough), dh_c = 2.0 * (f->r_out - f->r_crest);

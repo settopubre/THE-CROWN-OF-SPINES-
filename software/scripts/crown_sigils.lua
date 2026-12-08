@@ -12,8 +12,13 @@ local function finite(n)
     return type(n) == "number" and n == n and math.abs(n) < math.huge
 end
 
+-- Optional config.feedback(ridge_pressure, dt) -> 6 speed gains (the C++ loop in the engine).
+-- Luna feeds it the crest pressures; Mars multiplies the wave speed by the gain of the
+-- ridge it is on. Without it every gain is 1.
 function M.new(config)
-    local c = {}
+    local c = {feedback = config.feedback, gain_max = config.gain_max or 3}
+    assert(c.feedback == nil or type(c.feedback) == "function", "feedback must be a function")
+    assert(finite(c.gain_max) and c.gain_max >= 1, "Invalid gain_max")
     for _, key in ipairs({"dt", "gap_min", "gap_trap", "gap_open", "gap_max", "pressure_min",
                           "pressure_max", "release_pressure", "ack_ticks", "phase_ticks", "sense_ticks", "ridge_ticks"}) do
         assert(finite(config[key]), "Invalid sigil config: " .. key)
@@ -28,7 +33,8 @@ function M.new(config)
     end
     return setmetatable({c = c, saturn = "READY", jupiter = "WAITING", sol = "IDLE",
                          mars = "HOLD", venus = "SEALED", mercury = "IDLE", luna = "IDLE",
-                         cycle = 0, valve_id = 0, wave = 0}, Controller)
+                         cycle = 0, valve_id = 0, wave = 0, pos = 0,
+                         gain = {1, 1, 1, 1, 1, 1}}, Controller)
 end
 
 local function paired(s)
@@ -76,13 +82,14 @@ function Controller:request_valves(mode, force)
 end
 
 function Controller:enter(phase, force)
-    self.sol, self.mars, self.age, self.wave = phase, "HOLD", 0, 0
+    self.sol, self.mars, self.age, self.wave, self.pos = phase, "HOLD", 0, 0, 0
+    self.gain = {1, 1, 1, 1, 1, 1}
     self:request_valves(phase_valve[phase], force)
 end
 
 function Controller:halt(state, reason)
     self.saturn, self.reason = state, reason
-    self.sol, self.mars, self.luna, self.wave = "IDLE", "HOLD", "IDLE", 0
+    self.sol, self.mars, self.luna, self.wave, self.pos = "IDLE", "HOLD", "IDLE", 0, 0
     self:request_valves("SEALED", true)
     self.mercury = reason == "ACK_TIMEOUT" and "EXPIRED" or "IDLE"
 end
@@ -96,7 +103,7 @@ function Controller:drive()
         local last = self.last or {sinner = {0, 0, 0, 0, 0, 0, 0, 0}, saint = {0, 0, 0, 0, 0, 0, 0, 0}}
         return {sinner = copy(last.sinner), saint = copy(last.saint)}
     end
-    local theta = 2 * math.pi * math.max(self.wave - 1, 0) / self.c.ridge_ticks   -- laps completed, 0 .. 6
+    local theta = 2 * math.pi * self.pos / self.c.ridge_ticks   -- laps completed, 0 .. 6
     local function ring(offset)
         local r = {}
         for k = 0, M.PISTONS - 1 do
@@ -118,8 +125,8 @@ function Controller:snapshot()
     local target = self.mars == "EXPAND" and self.c.gap_open or
                    self.mars == "COMPRESS" and self.c.gap_trap or nil
     local pistons = self:drive()
-    local ridge = self.mars == "COMPRESS" and (math.floor(math.max(self.wave - 1, 0) / self.c.ridge_ticks) % M.RIDGES) + 1 or nil
-    return {pistons = pistons, ridge = ridge,
+    local ridge = self.mars == "COMPRESS" and (math.floor(self.pos / self.c.ridge_ticks) % M.RIDGES) + 1 or nil
+    return {pistons = pistons, ridge = ridge, ridge_gain = {table.unpack(self.gain)},
             saturn = self.saturn, jupiter = self.jupiter, sol = self.sol, mars = self.mars, gap_target = target,
             venus = self.venus, mercury = self.mercury, luna = self.luna, valve_id = self.valve_id,
             cycle = self.cycle, reason = self.reason, report = report}
@@ -181,7 +188,19 @@ function Controller:step(event, s)
         if s.gap <= c.gap_trap then self:enter("RELEASE")
         else
             self.mars = "COMPRESS"
-            self.wave = (self.wave + 1) % (M.RIDGES * c.ridge_ticks)
+            -- Luna -> Mars: a pressure drop at a ridge speeds the wave up while it is on that ridge.
+            if c.feedback then
+                local g = c.feedback(s.ridge_pressure, c.dt)
+                local ok = type(g) == "table" and #g == M.RIDGES
+                for i = 1, ok and M.RIDGES or 0 do
+                    ok = ok and finite(g[i]) and g[i] >= 1 and g[i] <= c.gain_max
+                end
+                if not ok then self:halt("FAULT", "INVALID_FEEDBACK"); return self:snapshot() end
+                self.gain = {table.unpack(g)}
+            end
+            self.pos = self.wave
+            local span = M.RIDGES * c.ridge_ticks
+            self.wave = (self.wave + self.gain[(math.floor(self.pos / c.ridge_ticks) % M.RIDGES) + 1]) % span
         end
     else
         self.out_sinner = self.out_sinner + math.max(0, -s.q_sinner) * c.dt

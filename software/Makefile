@@ -106,7 +106,7 @@ ENGINE_SRC = src/engine.c \
              src/crown_render_system.c \
              src/crown_game.c
 
-ENGINE_CPP_SRC = src/frugally_bridge.cpp
+ENGINE_CPP_SRC = src/frugally_bridge.cpp src/crown_feedback.cpp
 
 ENGINE_C_OBJS   = $(patsubst src/%.c, build/%.o, $(ENGINE_SRC))
 ENGINE_CPP_OBJS = $(patsubst src/%.cpp, build/%.o, $(ENGINE_CPP_SRC))
@@ -160,6 +160,8 @@ sigil-test:
 
 flow-test:
 	$(CC) -std=c11 -Wall -Wextra -I./include src/crown_flow.c tests/crown_flow_test.c -lm -o build/crown_flow_test && ./build/crown_flow_test
+	$(CC) -std=c11 -c -I./include src/crown_flow.c -o build/crown_flow_t.o
+	$(CXX) -std=c++11 -Wall -Wextra -I./include build/crown_flow_t.o src/crown_feedback.cpp tests/crown_feedback_test.cpp -lm -o build/crown_feedback_test && ./build/crown_feedback_test
 
 clean:
 	rm -rf build $(ENGINE_TARGET) $(GRAPH_TARGET) $(BUBBLETEA_TARGET)
