@@ -30,6 +30,8 @@
 #include "retarget.h"
 #include "grid.h"
 #include "lua_bindings.h"
+#include "crown_live.h"
+#include "mesh.h"
 #include "input_server.h"
 #include "editor.h"
 #include "splat.h"
@@ -458,15 +460,142 @@ static int view_asset(const char* path) {
     return 0;
 }
 
+/* Live mode: the Lua sigil controller and the C++ Luna -> Mars feedback drive the 8 pistons of each Crown. */
+#define LIVE_MAX_PARTS 64
+#define LIVE_LOSS_PA 60.0 /* pressure loss injected by keys 1-6 */
+#define LIVE_STROKE 1.0   /* piston travel in scene units (inward from each end) */
+
+static int view_live(const char* path) {
+    Mesh* parts[LIVE_MAX_PARTS];
+    char names[LIVE_MAX_PARTS][32];
+    int n = mesh_load_obj_groups(path, parts, names, LIVE_MAX_PARTS);
+    int stator = -1, end_of[LIVE_MAX_PARTS], station_of[LIVE_MAX_PARTS];
+    for (int i = 0; i < n; ++i) {
+        char e; int st, tube;
+        end_of[i] = station_of[i] = -1;
+        if (!strcmp(names[i], "stator")) stator = i;
+        else if (sscanf(names[i], "piston_%c_%d_%d", &e, &st, &tube) == 3 && (e == 'm' || e == 'p') && st >= 0 && st < 8) {
+            end_of[i] = e == 'p'; station_of[i] = st;
+        }
+    }
+    static CrownLive live;
+    const char* scripts[] = {"scripts/crown_sigils.lua", "software/scripts/crown_sigils.lua"};
+    int ok = n > 0 && stator >= 0, loaded = 0;
+    for (int i = 0; ok && i < 2 && !loaded; ++i)
+        if (access(scripts[i], R_OK) == 0) loaded = crown_live_init(&live, scripts[i]) == 0;
+    if (!ok || !loaded) {
+        fprintf(stderr, "Live mode needs '%s' split into a 'stator' and piston_<m|p>_<n>_<k> objects (run tools/nom_to_obj.py) and scripts/crown_sigils.lua.\n", path);
+        for (int i = 0; i < n; ++i) mesh_destroy(parts[i]);
+        return 1;
+    }
+    g_camera = camera_create_orbit(3.0f);
+    if (!g_camera || !init_window(&dpy, &win, &ctx, 800, 600) || !init_shaders()) {
+        for (int i = 0; i < n; ++i) mesh_destroy(parts[i]);
+        crown_live_close(&live);
+        return 1;
+    }
+    input_server_init();
+    render_server_init();
+    render_server_set_clear_color(0.1f, 0.1f, 0.15f);
+    /* One shared transform from the union of all parts, so they stay aligned. */
+    double lo[3] = {1e30, 1e30, 1e30}, hi[3] = {-1e30, -1e30, -1e30}, c[3], r2 = 0;
+    for (int i = 0; i < n; ++i)
+        for (uint32_t v = 0; v < parts[i]->vertex_count; ++v)
+            for (int a = 0; a < 3; ++a) {
+                double x = parts[i]->positions[3 * v + a];
+                lo[a] = fmin(lo[a], x); hi[a] = fmax(hi[a], x);
+            }
+    for (int a = 0; a < 3; ++a) { c[a] = (lo[a] + hi[a]) * 0.5; r2 += (hi[a] - c[a]) * (hi[a] - c[a]); }
+    double sc = 1.0 / sqrt(r2);
+    Mat4 base = mat4_identity();
+    base.m[0] = base.m[5] = base.m[10] = sc;
+    base.m[12] = -c[0] * sc; base.m[13] = -c[1] * sc; base.m[14] = -c[2] * sc;
+    int width = 800, height = 600, auto_frame = 1, frame = 0;
+    glViewport(0, 0, width, height);
+    camera_frame(g_camera, 1.0f, (float)width / height);
+    printf("Live Crown: %d parts. Keys 1-6 toggle a pressure loss at that ridge, F fits, Esc closes.\n", n);
+    fflush(stdout);
+    struct timespec prev; clock_gettime(CLOCK_MONOTONIC, &prev);
+    double acc = 0; int last_cycle = -1; char last_sol[16] = "";
+    while (running) {
+        InputEvent ev;
+        input_server_poll_events(dpy, win, wm_protocols, wm_delete);
+        while (input_server_get_event(&ev)) {
+            if (ev.type == INPUT_CLOSE || (ev.type == INPUT_KEY && ev.key == ENGINE_KEY_ESCAPE)) running = 0;
+            else if (ev.type == INPUT_KEY && ev.key == ENGINE_KEY_F) {
+                auto_frame = 1; camera_frame(g_camera, 1.0f, (float)width / height);
+            } else if (ev.type == INPUT_KEY && ev.key >= '1' && ev.key <= '6') {
+                int ridge = ev.key - '0';
+                crown_live_set_loss(&live, ridge, live.loss[ridge - 1] > 0 ? 0.0 : LIVE_LOSS_PA);
+            } else if (ev.type == INPUT_RESIZE && ev.width > 0 && ev.height > 0) {
+                width = ev.width; height = ev.height;
+                glViewport(0, 0, width, height);
+                if (auto_frame) camera_frame(g_camera, 1.0f, (float)width / height);
+            } else {
+                if (ev.type == INPUT_SCROLL) auto_frame = 0;
+                camera_input(g_camera, ev);
+            }
+        }
+        if (!running) break;
+        struct timespec now; clock_gettime(CLOCK_MONOTONIC, &now);
+        double dt = (now.tv_sec - prev.tv_sec) + (now.tv_nsec - prev.tv_nsec) * 1e-9;
+        prev = now;
+        if (dt > 0.1) dt = 0.1;
+        /* Fixed ticks: plant -> Luna -> C++ feedback -> Mars -> strokes. */
+        for (acc += dt; acc >= live.dt; acc -= live.dt) crown_live_step(&live);
+        crown_live_smooth(&live, dt);
+        camera_update(g_camera, 0);
+        render_server_begin_frame(camera_get_view_matrix(g_camera),
+                                  camera_get_projection_matrix(g_camera, (float)width / height));
+        for (int i = 0; i < n; ++i) {
+            Mat4 model = base;
+            if (station_of[i] >= 0) {
+                double d = live.stroke[end_of[i] ? 1 : 0][station_of[i]] * LIVE_STROKE;
+                model = mat4_mul(mat4_translate(vec3_create(end_of[i] ? -d : d, 0, 0)), base);
+            }
+            render_server_draw_mesh(parts[i], model);
+        }
+        glXSwapBuffers(dpy, win);
+        if (live.cycle != last_cycle || strcmp(live.sol, last_sol)) {
+            printf("cycle %d  %-10s Mars %-8s gap %.2f  ridge4 gain %.2f\n", live.cycle, live.sol, live.mars, live.gap, live.gain[3]);
+            fflush(stdout);
+            last_cycle = live.cycle; snprintf(last_sol, sizeof last_sol, "%s", live.sol);
+        }
+        if (++frame % 6 == 0) {
+            char title[256];
+            snprintf(title, sizeof title, "Crown LIVE | cycle %d | %s | Mars %s | ridge %d | crest Pa %.0f %.0f %.0f %.0f %.0f %.0f | gain %.2f %.2f %.2f %.2f %.2f %.2f | loss %s",
+                     live.cycle, live.sol, live.mars, live.ridge,
+                     live.crest[0], live.crest[1], live.crest[2], live.crest[3], live.crest[4], live.crest[5],
+                     live.gain[0], live.gain[1], live.gain[2], live.gain[3], live.gain[4], live.gain[5],
+                     (live.loss[0] + live.loss[1] + live.loss[2] + live.loss[3] + live.loss[4] + live.loss[5]) > 0 ? "ON" : "off");
+            XStoreName(dpy, win, title);
+        }
+        nanosleep(&(struct timespec){0, 8000000}, NULL);
+    }
+    for (int i = 0; i < n; ++i) mesh_destroy(parts[i]);
+    crown_live_close(&live);
+    render_server_shutdown();
+    cleanup(dpy, win, ctx);
+    return 0;
+}
+
 int main(int argc, char* argv[]) {
+    if (argc >= 2 && !strcmp(argv[1], "--live")) {
+        const char* paths[] = {"models/crown-pair.obj", "../models/crown-pair.obj"};
+        if (argc > 3) { fprintf(stderr, "Usage: %s --live [crown-pair.obj]\n", argv[0]); return 2; }
+        if (argc == 3) return view_live(argv[2]);
+        for (int i = 0; i < 2; ++i) if (access(paths[i], F_OK) == 0) return view_live(paths[i]);
+        fprintf(stderr, "models/crown-pair.obj not found; run tools/nom_to_obj.py first.\n");
+        return 1;
+    }
     if (argc > 2 || (argc == 2 && (!strcmp(argv[1], "--help") || !strcmp(argv[1], "-h")))) {
-        fprintf(argc > 2 ? stderr : stdout, "Usage: %s [MODEL.stl | MODEL.obj | --demo]\n", argv[0]);
+        fprintf(argc > 2 ? stderr : stdout, "Usage: %s [MODEL.stl | MODEL.obj | --live [crown-pair.obj] | --demo]\n", argv[0]);
         return argc > 2 ? 2 : 0;
     }
     if (argc == 2 && strcmp(argv[1], "--demo") != 0) return view_asset(argv[1]);
     if (argc == 1) {
-        const char* drop_paths[] = {"models/crown-of-spines.stl", "models/crown-of-spines.obj",
-                                  "../models/crown-of-spines.stl", "../models/crown-of-spines.obj"};
+        const char* drop_paths[] = {"models/crown-of-spines.stl", "models/crown-of-spines.obj", "models/crown-pair.obj",
+                                  "../models/crown-pair.obj", "../models/crown-of-spines.stl", "../models/crown-of-spines.obj"};
         for (size_t i = 0; i < sizeof(drop_paths) / sizeof(*drop_paths); ++i)
             if (access(drop_paths[i], F_OK) == 0) return view_asset(drop_paths[i]);
     }

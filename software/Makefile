@@ -68,6 +68,8 @@ ENGINE_SRC = src/engine.c \
              src/ortho_export.c \
              src/web_exporter.c \
              src/lua_bindings.c \
+             src/crown_flow.c \
+             src/crown_live.c \
              src/grid.c \
              src/shape_palette.c \
              src/extrude.c \
@@ -105,7 +107,7 @@ ENGINE_SRC = src/engine.c \
              src/crown_render_system.c \
              src/crown_game.c
 
-ENGINE_CPP_SRC = src/frugally_bridge.cpp
+ENGINE_CPP_SRC = src/frugally_bridge.cpp src/crown_feedback.cpp
 
 ENGINE_C_OBJS   = $(patsubst src/%.c, build/%.o, $(ENGINE_SRC))
 ENGINE_CPP_OBJS = $(patsubst src/%.cpp, build/%.o, $(ENGINE_CPP_SRC))
@@ -121,7 +123,7 @@ GRAPH_TARGET = 3dai_graph
 BUBBLETEA_DIR = bubbletea
 BUBBLETEA_TARGET = 3dai_tui
 
-.PHONY: all engine debug graph bubbletea sigil-test clean
+.PHONY: all engine debug graph bubbletea sigil-test flow-test live-test clean
 
 all: engine graph bubbletea
 
@@ -156,6 +158,18 @@ bubbletea:
 
 sigil-test:
 	$(LUA) tests/crown_sigils_test.lua
+
+flow-test:
+	$(CC) -std=c11 -Wall -Wextra -I./include src/crown_flow.c tests/crown_flow_test.c -lm -o build/crown_flow_test && ./build/crown_flow_test
+	$(CC) -std=c11 -c -I./include src/crown_flow.c -o build/crown_flow_t.o
+	$(CXX) -std=c++11 -Wall -Wextra -I./include build/crown_flow_t.o src/crown_feedback.cpp tests/crown_feedback_test.cpp -lm -o build/crown_feedback_test && ./build/crown_feedback_test
+
+live-test:
+	@mkdir -p build
+	$(CC) -std=c11 -Wall -Wextra -I./include -I/usr/include/lua5.3 -c src/crown_live.c -o build/crown_live_t.o
+	$(CC) -std=c11 -c -I./include src/crown_flow.c -o build/crown_flow_t.o
+	$(CXX) -std=c++11 -I./include -c src/crown_feedback.cpp -o build/crown_feedback_t.o
+	$(CC) -std=c11 -Wall -Wextra -I./include tests/crown_live_test.c build/crown_live_t.o build/crown_flow_t.o build/crown_feedback_t.o -llua5.3 -lm -lstdc++ -o build/crown_live_test && ./build/crown_live_test
 
 clean:
 	rm -rf build $(ENGINE_TARGET) $(GRAPH_TARGET) $(BUBBLETEA_TARGET)
