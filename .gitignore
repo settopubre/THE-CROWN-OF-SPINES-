@@ -60,3 +60,6 @@ dkms.conf
 /software/3dai_engine
 /software/3dai_graph
 /software/3dai_tui
+
+/models/crown-pair.obj
+/models/*.nom

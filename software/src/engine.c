@@ -465,8 +465,8 @@ int main(int argc, char* argv[]) {
     }
     if (argc == 2 && strcmp(argv[1], "--demo") != 0) return view_asset(argv[1]);
     if (argc == 1) {
-        const char* drop_paths[] = {"models/crown-of-spines.stl", "models/crown-of-spines.obj",
-                                  "../models/crown-of-spines.stl", "../models/crown-of-spines.obj"};
+        const char* drop_paths[] = {"models/crown-of-spines.stl", "models/crown-of-spines.obj", "models/crown-pair.obj",
+                                  "../models/crown-pair.obj", "../models/crown-of-spines.stl", "../models/crown-of-spines.obj"};
         for (size_t i = 0; i < sizeof(drop_paths) / sizeof(*drop_paths); ++i)
             if (access(drop_paths[i], F_OK) == 0) return view_asset(drop_paths[i]);
     }

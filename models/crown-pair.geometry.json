@@ -1,0 +1,47 @@
+{
+  "units": "nomad scene units (physical scale unknown)",
+  "stator": {
+    "length": 13.875460204135695,
+    "ridges": 6,
+    "ridge_axial_positions": [
+      -5.801,
+      -3.79,
+      -1.578,
+      0.634,
+      2.846,
+      5.058
+    ],
+    "crest_radius": 3.564389910993446,
+    "trough_radius": 2.229469291975848
+  },
+  "piston_ends": {
+    "-x": {
+      "tubes": 24,
+      "axial_mean": -9.55431334201129,
+      "angles_deg": [
+        28.1,
+        71.6,
+        118.4,
+        166.8,
+        213.8,
+        260.9,
+        302.9,
+        345.5
+      ]
+    },
+    "+x": {
+      "tubes": 24,
+      "axial_mean": 9.9927743992224,
+      "angles_deg": [
+        32.7,
+        72.8,
+        114.9,
+        160.2,
+        208.2,
+        260.6,
+        307.1,
+        351.3
+      ]
+    }
+  }
+}

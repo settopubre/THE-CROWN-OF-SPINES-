@@ -68,6 +68,7 @@ ENGINE_SRC = src/engine.c \
              src/ortho_export.c \
              src/web_exporter.c \
              src/lua_bindings.c \
+             src/crown_flow.c \
              src/grid.c \
              src/shape_palette.c \
              src/extrude.c \
@@ -121,7 +122,7 @@ GRAPH_TARGET = 3dai_graph
 BUBBLETEA_DIR = bubbletea
 BUBBLETEA_TARGET = 3dai_tui
 
-.PHONY: all engine debug graph bubbletea sigil-test clean
+.PHONY: all engine debug graph bubbletea sigil-test flow-test clean
 
 all: engine graph bubbletea
 
@@ -156,6 +157,9 @@ bubbletea:
 
 sigil-test:
 	$(LUA) tests/crown_sigils_test.lua
+
+flow-test:
+	$(CC) -std=c11 -Wall -Wextra -I./include src/crown_flow.c tests/crown_flow_test.c -lm -o build/crown_flow_test && ./build/crown_flow_test
 
 clean:
 	rm -rf build $(ENGINE_TARGET) $(GRAPH_TARGET) $(BUBBLETEA_TARGET)

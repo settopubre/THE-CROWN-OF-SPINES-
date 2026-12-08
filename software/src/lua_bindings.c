@@ -5,6 +5,7 @@
 #include "thermal.h"
 #include "editor.h"
 #include "asset_db.h"
+#include "crown_flow.h"
 #include <stdio.h>
 
 extern Editor* g_editor;
@@ -85,6 +86,20 @@ static int l_engine_get_thermal(lua_State* L) {
     return 1;
 }
 
+/* engine_crown_flow(q, p_in [, scale_m]) -> {peak pressures at the 6 ridge crests}, {per-ridge loss}, total */
+static int l_engine_crown_flow(lua_State* L) {
+    CrownFlow f;
+    double peak[CROWN_RIDGES], dp[CROWN_RIDGES];
+    crown_flow_default(&f, luaL_optnumber(L, 3, 0.01));
+    double total = crown_flow_ridges(&f, luaL_checknumber(L, 1), luaL_checknumber(L, 2), peak, dp);
+    lua_createtable(L, CROWN_RIDGES, 0);
+    for (int i = 0; i < CROWN_RIDGES; ++i) { lua_pushnumber(L, peak[i]); lua_rawseti(L, -2, i + 1); }
+    lua_createtable(L, CROWN_RIDGES, 0);
+    for (int i = 0; i < CROWN_RIDGES; ++i) { lua_pushnumber(L, dp[i]); lua_rawseti(L, -2, i + 1); }
+    lua_pushnumber(L, total);
+    return 3;
+}
+
 static const struct luaL_Reg engine_functions[] = {
     {"engine_log", l_engine_log},
     {"engine_load_asset", l_engine_load_asset},
@@ -92,6 +107,7 @@ static const struct luaL_Reg engine_functions[] = {
     {"engine_get_terrain_height", l_engine_get_terrain_height},
     {"engine_set_camera", l_engine_set_camera},
     {"engine_get_thermal", l_engine_get_thermal},
+    {"engine_crown_flow", l_engine_crown_flow},
     {NULL, NULL}
 };
 
